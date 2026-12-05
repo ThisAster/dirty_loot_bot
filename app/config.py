@@ -8,7 +8,5 @@ class Settings(BaseSettings):
 
     bot_token: str
     database_path: Path = Path("data/bot.db")
-    timezone: str = "Europe/Moscow"
-    default_daily_time: str = "20:00"
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

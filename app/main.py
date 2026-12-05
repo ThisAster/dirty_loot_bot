@@ -1,17 +1,16 @@
 import asyncio
 import logging
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.config import Settings
 from app.handlers import setup_routers
 from app.repositories.database import Database
+from app.services.seasons import send_season_results
 
 
 async def run() -> None:
@@ -20,24 +19,16 @@ async def run() -> None:
     database = Database(str(settings.database_path))
     await database.initialize()
 
-    bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dispatcher = Dispatcher()
-    daily = setup_routers(dispatcher, database, settings)
-
-    zone = ZoneInfo(settings.timezone)
-    scheduler = AsyncIOScheduler(timezone=zone)
-
-    async def scheduled_reports() -> None:
-        now = datetime.now(zone)
-        await daily.send_due_reports(bot, now.strftime("%H:%M"))
-
-    scheduler.add_job(scheduled_reports, "cron", second=0, id="daily_reports", replace_existing=True)
-    scheduler.start()
-    try:
-        await dispatcher.start_polling(bot)
-    finally:
-        scheduler.shutdown(wait=False)
-        await bot.session.close()
+    async with Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML)) as bot:
+        dispatcher = Dispatcher()
+        setup_routers(dispatcher, database)
+        scheduler = AsyncIOScheduler()
+        scheduler.add_job(send_season_results, "cron", second=0, args=(bot, database), id="game_seasons")
+        scheduler.start()
+        try:
+            await dispatcher.start_polling(bot, close_bot_session=False)
+        finally:
+            scheduler.shutdown(wait=False)
 
 
 def main() -> None:

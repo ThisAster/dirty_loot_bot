@@ -5,12 +5,33 @@ from dataclasses import dataclass
 class Player:
     user_id: int
     display_name: str
-    username: str | None
-    loot: int
 
 
 @dataclass(frozen=True, slots=True)
-class ChatSettings:
+class Rank:
+    name: str
+    countries: int
+    copies: int
+
+
+@dataclass(frozen=True, slots=True)
+class Theft:
+    stolen: bool
+    losses: tuple[str, ...]
+    chance: float
+
+
+@dataclass(frozen=True, slots=True)
+class Duel:
+    winner_id: int
+    challenger_fighter: str
+    opponent_fighter: str
+    transferred_stake: str
+    challenger_chance: float
+
+
+@dataclass(frozen=True, slots=True)
+class Season:
     chat_id: int
-    daily_enabled: bool
-    daily_time: str
+    ends_at: int
+    ranks: tuple[Rank, ...]

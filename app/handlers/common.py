@@ -2,28 +2,26 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
+from app.catalog import COUNTRIES
+
 
 def build_common_router() -> Router:
     router = Router(name="common")
 
-    @router.message(Command("start"))
-    async def start(message: Message) -> None:
-        await message.answer(
-            "Я считаю грязнульки и каждый день выдаю лутерскую сводку. "
-            "Закинь меня в группу и напиши /help."
-        )
-
-    @router.message(Command("help"))
+    @router.message(Command("start", "help"))
     async def help_command(message: Message) -> None:
         await message.answer(
-            "<b>Команды грязнульки</b>\n\n"
-            "/loot [число] — забрать себе грязнульки\n"
-            "/add @юзер [число] — выдать другому; можно ответом на сообщение: /add 3\n"
-            "/stats — мои грязнульки\n"
-            "/top — топ чата\n"
-            "/daily — сводка прямо сейчас\n"
-            "/settime ЧЧ:ММ — время ежедневного поста (админы)\n"
-            "/autodaily on|off — автосводка (админы)"
+            f"🌍 <b>Грязнульки</b>\n\n"
+            f"Собери одновременно все {len(COUNTRIES)} стран в своей коллекции.\n\n"
+            "/loot — случайная страна раз в 20 минут. Повторы складываются.\n"
+            "/stats — коллекция. Ответь этой командой на сообщение другого игрока, "
+            "чтобы посмотреть его страны и выбрать цель кражи.\n"
+            "/exchange — обмен до 10 копий на одну или две недостающие страны.\n"
+            "/duel — открытый вызов. Для личного вызова ответь игроку этой командой. "
+            "Нужны ставка и ещё одна копия на бой. Проигравший теряет бойца и отдаёт ставку.\n"
+            "/top — рейтинг по числу стран на руках. Каждые трое суток первые двое получают "
+            "по золотой грязнульке. В отряде она повышает шанс кражи до 90%.\n\n"
+            "Игровые команды доступны в группе."
         )
 
     return router
