@@ -288,8 +288,8 @@ class Game:
             await chat.save_progress(player.user_id, progress)
 
     async def exchange(self, chat_id: int, player: Player, offers: tuple[str, ...]) -> tuple[str, ...]:
-        if len(offers) > EXCHANGE_LIMIT:
-            raise GameError("Для обмена можно выбрать до десяти грязнулек.")
+        if not 1 <= len(offers) <= EXCHANGE_LIMIT:
+            raise GameError("Для обмена выбери от одной до десяти грязнулек.")
         async with self.database.write(chat_id) as chat:
             now = int(time())
             await chat.ensure_chat(now)
@@ -301,7 +301,7 @@ class Game:
                 raise GameError("Все страны уже собраны.")
             first = self.rng.choice(missing)
             rewards = [first]
-            if offers and len(missing) > 1 and self.rng.random() < 0.08 * len(offers):
+            if len(missing) > 1 and self.rng.random() < 0.08 * len(offers):
                 second_choices = [code for code in missing if code != first]
                 rewards.append(self.rng.choice(second_choices))
             await chat.register(player)

@@ -167,10 +167,8 @@ class GameRouter:
         nav = pagination(page, last_page, lambda number: draft.callback(f"page-{number}"))
         if nav:
             rows.append(nav)
-        if picked or draft.phase == "exchange":
-            controls = []
-            if picked:
-                controls.append(button("Убрать последнее", draft.callback("undo")))
+        if picked:
+            controls = [button("Убрать последнее", draft.callback("undo"))]
             if confirm:
                 label, action = confirm
                 controls.append(button(label, draft.callback(action)))
@@ -178,7 +176,7 @@ class GameRouter:
         rows.append([button("Отмена", draft.callback("cancel"))])
         if last_page:
             title += f"\nСтраница {page + 1}/{last_page + 1}"
-        if not entries and draft.phase != "exchange":
+        if not entries:
             title += "\nСвободных копий больше нет."
         return title, keyboard(rows)
 
@@ -199,13 +197,12 @@ class GameRouter:
             return await self.select(draft, title, draft.owner.user_id)
         if draft.phase == "exchange":
             title = (
-                f"🔄 {owner}, получи одну недостающую грязнульку без вклада. "
-                f"Можно отдать до {EXCHANGE_LIMIT} копий. Каждая добавляет 8% к шансу второй страны."
+                f"🔄 {owner}, выбери от 1 до {EXCHANGE_LIMIT} копий для обмена. "
+                "Каждая добавляет 8% к шансу второй страны."
             )
             if selected:
                 title += f"\nВыбрано {selected.total()}/{EXCHANGE_LIMIT}:\n{items(selected)}"
-            label = "Подтвердить обмен" if selected else "Получить без вклада"
-            return await self.select(draft, title, draft.owner.user_id, (label, "finish"))
+            return await self.select(draft, title, draft.owner.user_id, ("Подтвердить обмен", "finish"))
         if draft.phase == "give":
             title = f"🎁 {owner}, выбери, что передать игроку {other}."
             if selected:
@@ -334,7 +331,11 @@ class GameRouter:
             return f"{header}{text}\nШанс кражи был {result.chance:.0%}. Попыток: {result.attempts}/{THEFT_CAPACITY}."
         if draft.phase == "exchange":
             rewards = await self.game.exchange(draft.chat_id, draft.owner, tuple(selected.elements()))
-            return f"🔄 Обмен игрока {escape(draft.owner.display_name)}:\n" + "\n".join(map(item, rewards))
+            return (
+                f"🔄 Обмен игрока {escape(draft.owner.display_name)}\n\n"
+                f"<b>Отдано</b>\n{items(selected)}\n\n"
+                f"<b>Получено</b>\n{items(rewards)}"
+            )
         if draft.phase == "give":
             await self.game.give(draft.chat_id, draft.owner, draft.other, selected)
             return (
@@ -545,6 +546,9 @@ def build_game_router(game: Game) -> Router:
     @router.message(Command("exchange"))
     async def exchange(message: Message) -> None:
         actor = player(message.from_user)
+        if not await game.database.inventory(message.chat.id, actor.user_id):
+            await message.reply("Для обмена нужна хотя бы одна грязнулька. Первый дроп — /loot.")
+            return
         await workflow.open(message, Draft(message.chat.id, actor, "exchange"))
 
     @router.message(Command("duel"))

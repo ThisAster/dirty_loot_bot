@@ -150,21 +150,17 @@ def test_exchange_only_grants_missing_countries(tmp_path) -> None:
     asyncio.run(scenario())
 
 
-def test_exchange_is_free_with_an_empty_collection(tmp_path) -> None:
+def test_exchange_requires_at_least_one_copy(tmp_path) -> None:
     async def scenario() -> None:
         database = Database(str(tmp_path / "bot.db"))
         await database.initialize()
         rng = create_autospec(random.Random, instance=True)
-        rng.choice.side_effect = lambda entries: entries[0]
         game = Game(database, rng)
 
-        (first,) = await game.exchange(CHAT, FIRST, ())
-        (second,) = await game.exchange(CHAT, FIRST, ())
-
-        assert first != second
-        assert {first, second} <= COUNTRIES.keys()
-        assert await database.inventory(CHAT, FIRST.user_id) == {first: 1, second: 1}
-        rng.random.assert_not_called()
+        with pytest.raises(GameError, match="от одной до десяти"):
+            await game.exchange(CHAT, FIRST, ())
+        assert await database.inventory(CHAT, FIRST.user_id) == {}
+        rng.choice.assert_not_called()
 
     asyncio.run(scenario())
 
@@ -177,14 +173,14 @@ def test_exchange_grants_last_missing_country_regardless_of_points(tmp_path) -> 
         before = dict.fromkeys((country.code for country in ordered[1:]), 1)
         weakest = ordered[0]
         strongest = ordered[-1]
+        before[strongest.code] = 2
         await seed(database, FIRST, before)
         game = Game(database, random.Random(1))
 
         assert await game.exchange(CHAT, FIRST, (strongest.code,)) == (weakest.code,)
-        assert await game.exchange(CHAT, FIRST, ()) == (strongest.code,)
         with pytest.raises(GameError, match="Все страны уже собраны"):
             await game.exchange(CHAT, FIRST, (strongest.code,))
-        assert await database.inventory(CHAT, FIRST.user_id) == before | {weakest.code: 1}
+        assert await database.inventory(CHAT, FIRST.user_id) == before | {strongest.code: 1, weakest.code: 1}
 
     asyncio.run(scenario())
 
