@@ -12,9 +12,17 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from app.catalog import COUNTRIES, GOLD, TRINKETS
-from app.models import Player
-from app.services.game import EXCHANGE_LIMIT, RAID_LIMIT, Game, GameError, raid_chance
-from app.texts.game import item, ranking
+from app.mechanics import (
+    CASINO_COLORS,
+    CASINO_MAX_STAKE,
+    CASINO_MIN_STAKE,
+    REMOVAL_POINTS,
+    THEFT_CAPACITY,
+    THEFT_CREW_LIMIT,
+)
+from app.models import Attempts, CasinoOutcome, Modifier, Player
+from app.services.game import EXCHANGE_LIMIT, Game, GameError, theft_chance
+from app.texts.game import item, items, ranking, wait_time
 
 PAGE_SIZE = 8
 DRAFT_SECONDS = 10 * 60
@@ -57,12 +65,17 @@ def pagination(page: int, last_page: int, callback: Callable[[int], str]) -> lis
     return row
 
 
-def profile(owner: Player, stock: dict[str, int], page: int) -> tuple[str, InlineKeyboardMarkup | None]:
+def profile(
+    owner: Player, stock: dict[str, int], page: int, attempts: Attempts, modifiers: tuple[Modifier, ...]
+) -> tuple[str, InlineKeyboardMarkup | None]:
     entries, page, last_page = inventory_page(stock, page)
     country_count = len(stock.keys() & COUNTRIES.keys())
     lines = [
         f"<b>{escape(owner.display_name)}</b>",
         f"Страны: {country_count}/{len(COUNTRIES)} · копии: {sum(stock.values())}",
+        f"Попытки кражи: {attempts.remaining}/{THEFT_CAPACITY}"
+        + (f" · +1 через {wait_time(attempts.wait)}" if attempts.wait else " · полный запас"),
+        f"Модификаторы: {', '.join(modifiers) if modifiers else 'нет'}",
     ]
     if country_count == len(COUNTRIES):
         lines.append("🌍 Коллекция собрана!")
@@ -89,9 +102,11 @@ class Draft:
     revision: int = 0
     page: int = 0
     target: str | None = None
-    selected: list[str] = field(default_factory=list)
+    picks: list[tuple[str, int]] = field(default_factory=list)
     first_stake: str | None = None
     second_stake: str | None = None
+    modifiers: tuple[Modifier, ...] = ()
+    modifier: Modifier | None = None
     message_id: int | None = None
     buttons: set[str] = field(default_factory=set)
     expires_at: float = field(default_factory=lambda: monotonic() + DRAFT_SECONDS)
@@ -99,6 +114,13 @@ class Draft:
 
     def callback(self, action: str) -> str:
         return f"play:{self.key}:{self.revision}:{action}"
+
+    @property
+    def selected(self) -> Counter[str]:
+        selection: Counter[str] = Counter()
+        for code, count in self.picks:
+            selection[code] += count
+        return selection
 
     def move(self, phase: str) -> None:
         self.phase = phase
@@ -129,20 +151,28 @@ class GameRouter:
             self.drafts.pop(draft.key, None)
             raise
 
-    async def select(self, draft: Draft, title: str, user_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
+    async def select(
+        self, draft: Draft, title: str, user_id: int, confirm: tuple[str, str] | None = ("Подтвердить", "finish")
+    ) -> tuple[str, InlineKeyboardMarkup | None]:
         stock = await self.game.database.inventory(draft.chat_id, user_id)
-        picked = Counter(draft.selected)
+        picked = draft.selected
         stock = {code: count - picked[code] for code, count in stock.items() if count > picked[code]}
         entries, page, last_page = inventory_page(stock, draft.page)
-        rows = [[button(item(code, count), draft.callback(f"pick-{code}"))] for code, count in entries]
+        rows = []
+        for code, count in entries:
+            row = [button(item(code, count), draft.callback(f"pick-{code}"))]
+            if draft.phase == "give" and count > 1:
+                row.append(button(f"Все {count}", draft.callback(f"all-{code}")))
+            rows.append(row)
         nav = pagination(page, last_page, lambda number: draft.callback(f"page-{number}"))
         if nav:
             rows.append(nav)
-        if draft.selected:
-            rows.append([
-                button("Убрать последнюю", draft.callback("undo")),
-                button("Подтвердить", draft.callback("finish")),
-            ])
+        if picked:
+            controls = [button("Убрать последнее", draft.callback("undo"))]
+            if confirm:
+                label, action = confirm
+                controls.append(button(label, draft.callback(action)))
+            rows.append(controls)
         rows.append([button("Отмена", draft.callback("cancel"))])
         if last_page:
             title += f"\nСтраница {page + 1}/{last_page + 1}"
@@ -153,21 +183,58 @@ class GameRouter:
     async def render(self, draft: Draft) -> tuple[str, InlineKeyboardMarkup | None]:
         owner = escape(draft.owner.display_name)
         other = escape(draft.other.display_name) if draft.other else ""
-        if draft.phase == "raid_target":
+        selected = draft.selected
+        if draft.phase == "theft_target":
             return await self.select(draft, f"🕵️ {owner}, выбери цель у {other}.", draft.other.user_id)
-        if draft.phase in {"raid_crew", "exchange"}:
-            limit = RAID_LIMIT if draft.phase == "raid_crew" else EXCHANGE_LIMIT
-            if draft.phase == "raid_crew":
+        if draft.phase in {"theft_crew", "exchange"}:
+            limit = THEFT_CREW_LIMIT if draft.phase == "theft_crew" else EXCHANGE_LIMIT
+            if draft.phase == "theft_crew":
                 title = f"🕵️ Цель — {item(draft.target)}.\n{owner}, выбери отряд до {limit} копий."
-                if draft.selected:
-                    chance = raid_chance(draft.target, tuple(draft.selected))
+                if selected:
+                    chance = theft_chance(draft.target, tuple(selected.elements()))
                     title += f"\nШанс кражи: {chance:.0%}"
+                    if GOLD in selected:
+                        title += "\nВсё золото в отряде погибнет."
             else:
                 title = f"🔄 {owner}, выбери до {limit} копий для обмена."
-            if draft.selected:
-                selection = ", ".join(item(code, quantity) for code, quantity in Counter(draft.selected).items())
-                title += f"\nВыбрано {len(draft.selected)}/{limit}:\n{selection}"
+            if selected:
+                title += f"\nВыбрано {selected.total()}/{limit}:\n{items(selected)}"
             return await self.select(draft, title, draft.owner.user_id)
+        if draft.phase == "give":
+            title = f"🎁 {owner}, выбери, что передать игроку {other}."
+            if selected:
+                title += f"\nВыбрано {selected.total()} копий:\n{items(selected)}"
+            return await self.select(draft, title, draft.owner.user_id)
+        if draft.phase == "casino_bet":
+            bank, _ = await self.game.casino_status(draft.chat_id, draft.owner.user_id)
+            title = f"🎰 {owner}, выбери от 2 до 4 копий для ставки. В банке: {bank}."
+            if selected:
+                title += f"\nВыбрано {selected.total()}/{CASINO_MAX_STAKE}:\n{items(selected)}"
+            confirm = ("Выбрать цвет", "choose-color") if selected.total() >= CASINO_MIN_STAKE else None
+            return await self.select(draft, title, draft.owner.user_id, confirm)
+        if draft.phase == "casino_color":
+            return (
+                f"🎰 {owner}, выбери цвет. Твоя ставка:\n{items(selected)}",
+                keyboard([
+                    [button(color, draft.callback(f"color-{index}")) for index, color in enumerate(CASINO_COLORS)],
+                    [button("Изменить ставку", draft.callback("back")), button("Отмена", draft.callback("cancel"))],
+                ]),
+            )
+        if draft.phase == "modifier":
+            return (
+                f"{owner}, какой модификатор снять?",
+                keyboard([
+                    [button(modifier, draft.callback(f"modifier-{index}"))]
+                    for index, modifier in enumerate(draft.modifiers)
+                ] + [[button("Отмена", draft.callback("cancel"))]]),
+            )
+        if draft.phase == "sacrifice":
+            points = sum(TRINKETS[code].points * count for code, count in selected.items())
+            title = f"🔥 {owner}, выбери жертву для снятия «{draft.modifier}». Баллы: {points}/{REMOVAL_POINTS}."
+            if selected:
+                title += f"\nЖертва: {items(selected)}"
+            confirm = ("Снять модификатор", "finish") if points >= REMOVAL_POINTS else None
+            return await self.select(draft, title, draft.owner.user_id, confirm)
         if draft.phase == "duel_first":
             return await self.select(draft, f"⚔️ {owner}, выбери свою ставку.", draft.owner.user_id)
         if draft.phase == "duel_invite":
@@ -211,19 +278,24 @@ class GameRouter:
             return
         raise GameError("Эта кнопка предназначена для другого игрока.")
 
-    async def choose(self, draft: Draft, actor: Player, code: str) -> None:
-        user_id = draft.other.user_id if draft.phase == "raid_target" else actor.user_id
+    async def choose(self, draft: Draft, actor: Player, code: str, all_copies: bool = False) -> None:
+        user_id = draft.other.user_id if draft.phase == "theft_target" else actor.user_id
         stock = await self.game.database.inventory(draft.chat_id, user_id)
-        if stock.get(code, 0) <= draft.selected.count(code):
+        selection = draft.selected
+        available = stock.get(code, 0) - selection[code]
+        if available <= 0:
             raise GameError("Этой копии уже нет в коллекции.")
-        if draft.phase == "raid_target":
+        if draft.phase == "theft_target":
             draft.target = code
-            draft.move("raid_crew")
-        elif draft.phase in {"raid_crew", "exchange"}:
-            limit = RAID_LIMIT if draft.phase == "raid_crew" else EXCHANGE_LIMIT
-            if len(draft.selected) == limit:
+            draft.move("theft_crew")
+        elif draft.phase in {"theft_crew", "exchange", "casino_bet"}:
+            limits = {"theft_crew": THEFT_CREW_LIMIT, "exchange": EXCHANGE_LIMIT, "casino_bet": CASINO_MAX_STAKE}
+            limit = limits[draft.phase]
+            if selection.total() >= limit:
                 raise GameError(f"Уже выбрано максимальное число копий ({limit}).")
-            draft.selected.append(code)
+            draft.picks.append((code, 1))
+        elif draft.phase in {"give", "sacrifice"}:
+            draft.picks.append((code, available if all_copies else 1))
         elif draft.phase in {"duel_first", "duel_second"}:
             if sum(stock.values()) < 2:
                 raise GameError("Для дуэли нужны грязнулька на ставку и ещё одна на бой.")
@@ -237,9 +309,10 @@ class GameRouter:
             raise GameError("На этом шаге нельзя выбрать грязнульку.")
 
     async def finish(self, draft: Draft) -> str:
-        if draft.phase == "raid_crew":
-            result = await self.game.raid(
-                draft.chat_id, draft.owner, draft.other.user_id, draft.target, tuple(draft.selected)
+        selected = draft.selected
+        if draft.phase == "theft_crew":
+            result = await self.game.steal(
+                draft.chat_id, draft.owner, draft.other.user_id, draft.target, tuple(selected.elements())
             )
             header = f"🕵️ {escape(draft.owner.display_name)} → {escape(draft.other.display_name)}\n"
             if result.stolen:
@@ -247,12 +320,24 @@ class GameRouter:
             else:
                 text = f"Кража провалилась. {item(draft.target)} осталась у владельца."
             if result.losses:
-                losses = ", ".join(item(code, quantity) for code, quantity in Counter(result.losses).items())
-                text += f"\nПогибли: {losses}."
-            return f"{header}{text}\nШанс кражи был {result.chance:.0%}."
+                text += f"\nПогибли: {items(result.losses)}."
+            if result.captured:
+                text += f"\nПерешли к защитнику: {items(result.captured)}."
+            if result.became_aggressor:
+                text += "\nМодификатор «Агрессор» действует до полуночи по Москве."
+            return f"{header}{text}\nШанс кражи был {result.chance:.0%}. Попыток: {result.attempts}/{THEFT_CAPACITY}."
         if draft.phase == "exchange":
-            rewards = await self.game.exchange(draft.chat_id, draft.owner, tuple(draft.selected))
+            rewards = await self.game.exchange(draft.chat_id, draft.owner, tuple(selected.elements()))
             return f"🔄 Обмен игрока {escape(draft.owner.display_name)}:\n" + "\n".join(map(item, rewards))
+        if draft.phase == "give":
+            await self.game.give(draft.chat_id, draft.owner, draft.other, selected)
+            return (
+                f"🎁 {escape(draft.owner.display_name)} → {escape(draft.other.display_name)}\n"
+                f"Передано {selected.total()} копий: {items(selected)}."
+            )
+        if draft.phase == "sacrifice":
+            await self.game.remove_modifier(draft.chat_id, draft.owner, draft.modifier, selected)
+            return f"🔥 {escape(draft.owner.display_name)} снимает «{draft.modifier}». Жертва: {items(selected)}."
         if draft.phase == "duel_confirm":
             result = await self.game.duel(
                 draft.chat_id, draft.owner, draft.other, (draft.first_stake, draft.second_stake)
@@ -269,6 +354,24 @@ class GameRouter:
                 f"Погибла {item(fallen)}. Шанс победы инициатора был {result.challenger_chance:.0%}."
             )
         raise GameError("Пока рано подтверждать действие.")
+
+    async def casino_result(self, draft: Draft, color: int) -> str:
+        result = await self.game.casino(draft.chat_id, draft.owner, tuple(draft.selected.elements()), color)
+        lines = [f"🎰 {escape(draft.owner.display_name)} · {CASINO_COLORS[color]}"]
+        if result.won:
+            lines.append(f"Выигрыш: {items(result.won)}.")
+        elif result.outcome == CasinoOutcome.NOTHING:
+            lines.append("Ставка осталась у тебя.")
+        else:
+            lines.append(f"Сгорели: {items(result.lost)}.")
+        if result.ludik_bonus:
+            lines.append(f"Бонус «Лудика»: {items(result.ludik_bonus)}.")
+        if result.ludik_losses:
+            lines.append(f"«Лудик» забрал из коллекции: {items(result.ludik_losses)}.")
+        if result.became_ludik:
+            lines.append("Модификатор «Лудик» действует до полуночи по Москве.")
+        lines.append(f"В банке осталось {result.bank_remaining}. Следующая игра через час.")
+        return "\n".join(lines)
 
     async def handle(self, query: CallbackQuery) -> None:
         if not isinstance(query.message, Message):
@@ -287,12 +390,22 @@ class GameRouter:
                 await query.answer("Кнопки уже обновились.")
                 return
             actor = player(query.from_user)
+            completed = action in {"cancel", "finish"} or action.startswith("color-")
             try:
                 self.authorize(draft, actor, action)
                 if action == "cancel":
                     text = "Действие отменено."
                 elif action == "finish":
                     text = await self.finish(draft)
+                elif action.startswith("color-"):
+                    text = await self.casino_result(draft, int(action[6:]))
+                elif action == "choose-color":
+                    draft.move("casino_color")
+                elif action == "back":
+                    draft.move("casino_bet")
+                elif action.startswith("modifier-"):
+                    draft.modifier = draft.modifiers[int(action[9:])]
+                    draft.move("sacrifice")
                 elif action == "join":
                     stock = await self.game.database.inventory(draft.chat_id, actor.user_id)
                     if sum(stock.values()) < 2:
@@ -301,16 +414,18 @@ class GameRouter:
                     draft.move("duel_second")
                 elif action.startswith("pick-"):
                     await self.choose(draft, actor, action[5:])
+                elif action.startswith("all-"):
+                    await self.choose(draft, actor, action[4:], all_copies=True)
                 elif action.startswith("page-") and action[5:].isdecimal():
                     draft.page = int(action[5:])
-                elif action == "undo" and draft.selected:
-                    draft.selected.pop()
+                elif action == "undo" and draft.picks:
+                    draft.picks.pop()
                 else:
                     raise GameError("Эта кнопка больше недоступна.")
             except GameError as error:
                 await query.answer(str(error), show_alert=True)
                 return
-            if action in {"cancel", "finish"}:
+            if completed:
                 self.drafts.pop(key)
                 markup = None
             else:
@@ -330,8 +445,7 @@ def build_game_router(game: Game) -> Router:
     async def loot(message: Message) -> None:
         code, result = await game.draw(message.chat.id, player(message.from_user))
         if code is None:
-            minutes, seconds = divmod(result, 60)
-            await message.reply(f"Следующая попытка через {minutes}:{seconds:02d}.")
+            await message.reply(f"Следующая попытка через {wait_time(result)}.")
         else:
             await message.reply(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
 
@@ -339,7 +453,8 @@ def build_game_router(game: Game) -> Router:
     async def stats(message: Message) -> None:
         owner = reply_target(message) or player(message.from_user)
         stock = await game.database.inventory(message.chat.id, owner.user_id)
-        text, markup = profile(owner, stock, 0)
+        attempts, modifiers = await game.player_status(message.chat.id, owner.user_id)
+        text, markup = profile(owner, stock, 0, attempts, modifiers)
         await message.reply(text, reply_markup=markup)
 
     @router.callback_query(F.data.regexp(r"^stats:\d+:\d+$"))
@@ -353,13 +468,14 @@ def build_game_router(game: Game) -> Router:
             await query.answer("Коллекция недоступна.", show_alert=True)
             return
         stock = await game.database.inventory(query.message.chat.id, owner.user_id)
-        text, markup = profile(owner, stock, int(page))
+        attempts, modifiers = await game.player_status(query.message.chat.id, owner.user_id)
+        text, markup = profile(owner, stock, int(page), attempts, modifiers)
         await query.answer()
         if text != query.message.html_text or markup != query.message.reply_markup:
             await query.message.edit_text(text, reply_markup=markup)
 
     @router.callback_query(F.data.regexp(r"^raid:\d+$"))
-    async def raid(query: CallbackQuery) -> None:
+    async def theft(query: CallbackQuery) -> None:
         if not isinstance(query.message, Message):
             await query.answer()
             return
@@ -376,8 +492,49 @@ def build_game_router(game: Game) -> Router:
         if not await game.database.inventory(chat_id, actor.user_id):
             await query.answer("Сначала выбей свою грязнульку через /loot.", show_alert=True)
             return
+        attempts, _ = await game.player_status(chat_id, actor.user_id)
+        if not attempts.remaining:
+            await query.answer(f"Попыток кражи нет. +1 через {wait_time(attempts.wait)}.", show_alert=True)
+            return
         await query.answer()
-        await workflow.open(query.message, Draft(chat_id, actor, "raid_target", target))
+        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target))
+
+    @router.message(Command("give"))
+    async def give(message: Message) -> None:
+        actor = player(message.from_user)
+        target = reply_target(message)
+        if target is None or target.user_id == actor.user_id:
+            await message.reply("Ответь командой /give на сообщение игрока, которому хочешь передать грязнулек.")
+            return
+        if not await game.database.inventory(message.chat.id, actor.user_id):
+            await message.reply("Коллекция пока пуста. Первый дроп — /loot.")
+            return
+        await workflow.open(message, Draft(message.chat.id, actor, "give", target))
+
+    @router.message(Command("casino"))
+    async def casino(message: Message) -> None:
+        actor = player(message.from_user)
+        bank, wait = await game.casino_status(message.chat.id, actor.user_id)
+        if not bank:
+            await message.reply("Банк пуст. Следующее пополнение в полночь по Москве.")
+            return
+        if wait:
+            await message.reply(f"Следующая игра через {wait_time(wait)}. В банке: {bank}.")
+            return
+        stock = await game.database.inventory(message.chat.id, actor.user_id)
+        if sum(stock.values()) < CASINO_MIN_STAKE:
+            await message.reply("Для ставки нужны хотя бы две грязнульки.")
+            return
+        await workflow.open(message, Draft(message.chat.id, actor, "casino_bet"))
+
+    @router.message(Command("cleanse"))
+    async def cleanse(message: Message) -> None:
+        actor = player(message.from_user)
+        _, modifiers = await game.player_status(message.chat.id, actor.user_id)
+        if not modifiers:
+            await message.reply("У тебя сейчас нет модификаторов.")
+            return
+        await workflow.open(message, Draft(message.chat.id, actor, "modifier", modifiers=modifiers))
 
     @router.message(Command("exchange"))
     async def exchange(message: Message) -> None:

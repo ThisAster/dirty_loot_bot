@@ -1,12 +1,12 @@
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, astuple
 
 import aiosqlite
 
 from app.catalog import GOLD
-from app.models import Player, Rank, Season
+from app.models import DailyGame, Player, Progress, Rank, Season
 
 SEASON_SECONDS = 3 * 24 * 60 * 60
 
@@ -46,6 +46,25 @@ class Database:
                     delivered INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (chat_id, ends_at)
                 );
+                CREATE TABLE IF NOT EXISTS game_progress (
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL CHECK (attempts BETWEEN 0 AND 5),
+                    refill_at INTEGER NOT NULL,
+                    theft_streak INTEGER NOT NULL,
+                    last_theft INTEGER NOT NULL,
+                    aggressor_until INTEGER NOT NULL,
+                    casino_streak INTEGER NOT NULL,
+                    casino_ready_at INTEGER NOT NULL,
+                    ludik_until INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS game_daily (
+                    chat_id INTEGER PRIMARY KEY,
+                    day TEXT NOT NULL,
+                    raids INTEGER NOT NULL,
+                    bank TEXT
+                );
                 """
             )
 
@@ -69,6 +88,14 @@ class Database:
     async def inventory(self, chat_id: int, user_id: int) -> dict[str, int]:
         async with aiosqlite.connect(self.path) as db:
             return await ChatInventory(db, chat_id).inventory(user_id)
+
+    async def progress(self, chat_id: int, user_id: int) -> Progress:
+        async with aiosqlite.connect(self.path) as db:
+            return await ChatInventory(db, chat_id).progress(user_id)
+
+    async def daily(self, chat_id: int, day: str) -> DailyGame:
+        async with aiosqlite.connect(self.path) as db:
+            return await ChatInventory(db, chat_id).daily(day)
 
     async def player(self, chat_id: int, user_id: int) -> Player | None:
         async with aiosqlite.connect(self.path) as db:
@@ -133,6 +160,53 @@ class ChatInventory:
             (self.chat_id, user_id),
         ))
 
+    async def progress(self, user_id: int) -> Progress:
+        rows = await self.db.execute_fetchall(
+            """
+            SELECT attempts, refill_at, theft_streak, last_theft, aggressor_until, casino_streak,
+                   casino_ready_at, ludik_until
+            FROM game_progress WHERE chat_id = ? AND user_id = ?
+            """,
+            (self.chat_id, user_id),
+        )
+        return Progress(*rows[0]) if rows else Progress()
+
+    async def save_progress(self, user_id: int, progress: Progress) -> None:
+        await self.db.execute(
+            """
+            INSERT INTO game_progress (
+                chat_id, user_id, attempts, refill_at, theft_streak, last_theft, aggressor_until, casino_streak,
+                casino_ready_at, ludik_until
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                attempts = excluded.attempts, refill_at = excluded.refill_at, theft_streak = excluded.theft_streak,
+                last_theft = excluded.last_theft, aggressor_until = excluded.aggressor_until,
+                casino_streak = excluded.casino_streak, casino_ready_at = excluded.casino_ready_at,
+                ludik_until = excluded.ludik_until
+            """,
+            (self.chat_id, user_id, *astuple(progress)),
+        )
+
+    async def daily(self, day: str) -> DailyGame:
+        rows = await self.db.execute_fetchall(
+            "SELECT raids, bank FROM game_daily WHERE chat_id = ? AND day = ?",
+            (self.chat_id, day),
+        )
+        if not rows:
+            return DailyGame(0, None)
+        raids, bank = rows[0]
+        return DailyGame(raids, json.loads(bank) if bank is not None else None)
+
+    async def save_daily(self, day: str, state: DailyGame) -> None:
+        bank = json.dumps(state.bank) if state.bank is not None else None
+        await self.db.execute(
+            """
+            INSERT INTO game_daily(chat_id, day, raids, bank) VALUES (?, ?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET day = excluded.day, raids = excluded.raids, bank = excluded.bank
+            """,
+            (self.chat_id, day, state.raids, bank),
+        )
+
     async def change(self, user_id: int, code: str, amount: int) -> None:
         key = (self.chat_id, user_id, code)
         if amount > 0:
@@ -154,10 +228,7 @@ class ChatInventory:
             )
 
     async def begin_draw(self, player: Player, now: int, cooldown: int) -> int:
-        await self.db.execute(
-            "INSERT OR IGNORE INTO game_chats(chat_id, next_season_at) VALUES (?, ?)",
-            (self.chat_id, now + SEASON_SECONDS),
-        )
+        await self.ensure_chat(now)
         await self.register(player)
         [(last_draw,)] = await self.db.execute_fetchall(
             "SELECT last_draw_at FROM game_players WHERE chat_id = ? AND user_id = ?",
@@ -170,6 +241,12 @@ class ChatInventory:
             (now, self.chat_id, player.user_id),
         )
         return 0
+
+    async def ensure_chat(self, now: int) -> None:
+        await self.db.execute(
+            "INSERT OR IGNORE INTO game_chats(chat_id, next_season_at) VALUES (?, ?)",
+            (self.chat_id, now + SEASON_SECONDS),
+        )
 
     async def ranking(self) -> list[tuple[int, Rank]]:
         rows = await self.db.execute_fetchall(
