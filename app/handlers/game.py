@@ -136,7 +136,7 @@ class GameRouter:
         self.game = game
         self.drafts: dict[str, Draft] = {}
 
-    async def open(self, message: Message, draft: Draft) -> None:
+    async def open(self, message: Message, draft: Draft, *, reply_to_source: bool = False) -> None:
         now = monotonic()
         expired_keys = [key for key, active in self.drafts.items() if active.expires_at <= now]
         for key in expired_keys:
@@ -145,7 +145,8 @@ class GameRouter:
         draft.remember_buttons(markup)
         self.drafts[draft.key] = draft
         try:
-            sent = await message.reply(text, reply_markup=markup)
+            send = message.reply if reply_to_source else message.answer
+            sent = await send(text, reply_markup=markup)
             draft.message_id = sent.message_id
         except Exception:
             self.drafts.pop(draft.key, None)
@@ -452,9 +453,9 @@ def build_game_router(game: Game) -> Router:
     async def loot(message: Message) -> None:
         code, result = await game.draw(message.chat.id, player(message.from_user))
         if code is None:
-            await message.reply(f"Следующая попытка через {wait_time(result)}.")
+            await message.answer(f"Следующая попытка через {wait_time(result)}.")
         else:
-            await message.reply(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
+            await message.answer(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
 
     @router.message(Command("stats"))
     async def stats(message: Message) -> None:
@@ -462,7 +463,7 @@ def build_game_router(game: Game) -> Router:
         stock = await game.database.inventory(message.chat.id, owner.user_id)
         attempts, modifiers = await game.player_status(message.chat.id, owner.user_id)
         text, markup = profile(owner, stock, 0, attempts, modifiers)
-        await message.reply(text, reply_markup=markup)
+        await message.answer(text, reply_markup=markup)
 
     @router.callback_query(F.data.regexp(r"^stats:\d+:\d+$"))
     async def stats_page(query: CallbackQuery) -> None:
@@ -504,17 +505,17 @@ def build_game_router(game: Game) -> Router:
             await query.answer(f"Попыток кражи нет. +1 через {wait_time(attempts.wait)}.", show_alert=True)
             return
         await query.answer()
-        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target))
+        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target), reply_to_source=True)
 
     @router.message(Command("give"))
     async def give(message: Message) -> None:
         actor = player(message.from_user)
         target = reply_target(message)
         if target is None or target.user_id == actor.user_id:
-            await message.reply("Ответь командой /give на сообщение игрока, которому хочешь передать грязнулек.")
+            await message.answer("Ответь командой /give на сообщение игрока, которому хочешь передать грязнулек.")
             return
         if not await game.database.inventory(message.chat.id, actor.user_id):
-            await message.reply("Коллекция пока пуста. Первый дроп — /loot.")
+            await message.answer("Коллекция пока пуста. Первый дроп — /loot.")
             return
         await workflow.open(message, Draft(message.chat.id, actor, "give", target))
 
@@ -523,14 +524,14 @@ def build_game_router(game: Game) -> Router:
         actor = player(message.from_user)
         bank, wait = await game.casino_status(message.chat.id, actor.user_id)
         if not bank:
-            await message.reply("Банк пуст. Следующее пополнение в полночь по Москве.")
+            await message.answer("Банк пуст. Следующее пополнение в полночь по Москве.")
             return
         if wait:
-            await message.reply(f"Следующая игра через {wait_time(wait)}. В банке: {bank}.")
+            await message.answer(f"Следующая игра через {wait_time(wait)}. В банке: {bank}.")
             return
         stock = await game.database.inventory(message.chat.id, actor.user_id)
         if sum(stock.values()) < CASINO_MIN_STAKE:
-            await message.reply("Для ставки нужны хотя бы две грязнульки.")
+            await message.answer("Для ставки нужны хотя бы две грязнульки.")
             return
         await workflow.open(message, Draft(message.chat.id, actor, "casino_bet"))
 
@@ -539,7 +540,7 @@ def build_game_router(game: Game) -> Router:
         actor = player(message.from_user)
         _, modifiers = await game.player_status(message.chat.id, actor.user_id)
         if not modifiers:
-            await message.reply("У тебя сейчас нет модификаторов.")
+            await message.answer("У тебя сейчас нет модификаторов.")
             return
         await workflow.open(message, Draft(message.chat.id, actor, "modifier", modifiers=modifiers))
 
@@ -547,7 +548,7 @@ def build_game_router(game: Game) -> Router:
     async def exchange(message: Message) -> None:
         actor = player(message.from_user)
         if not await game.database.inventory(message.chat.id, actor.user_id):
-            await message.reply("Для обмена нужна хотя бы одна грязнулька. Первый дроп — /loot.")
+            await message.answer("Для обмена нужна хотя бы одна грязнулька. Первый дроп — /loot.")
             return
         await workflow.open(message, Draft(message.chat.id, actor, "exchange"))
 
@@ -556,17 +557,17 @@ def build_game_router(game: Game) -> Router:
         actor = player(message.from_user)
         target = reply_target(message)
         if message.reply_to_message and (target is None or target.user_id == actor.user_id):
-            await message.reply("Ответь на сообщение другого игрока или брось открытый вызов командой /duel.")
+            await message.answer("Ответь на сообщение другого игрока или брось открытый вызов командой /duel.")
             return
         stock = await game.database.inventory(message.chat.id, actor.user_id)
         if sum(stock.values()) < 2:
-            await message.reply("Для дуэли нужны грязнулька на ставку и ещё одна на бой.")
+            await message.answer("Для дуэли нужны грязнулька на ставку и ещё одна на бой.")
             return
         await workflow.open(message, Draft(message.chat.id, actor, "duel_first", target))
 
     @router.message(Command("top"))
     async def top(message: Message) -> None:
-        await message.reply(ranking(await game.database.top(message.chat.id)))
+        await message.answer(ranking(await game.database.top(message.chat.id)))
 
     router.callback_query(F.data.regexp(r"^play:[\w-]+:\d+:[\w-]+$"))(workflow.handle)
     return router

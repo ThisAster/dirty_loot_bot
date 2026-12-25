@@ -95,10 +95,10 @@ class RaidLobbies:
         chat_id = message.chat.id
         remaining = await self.game.remaining_raids(chat_id)
         if remaining <= 0:
-            await message.reply("Группа уже провела два рейда. Счётчик обновится в полночь по Москве.")
+            await message.answer("Группа уже провела два рейда. Счётчик обновится в полночь по Москве.")
             return
         if chat_id in self.open_lobbies:
-            await message.reply("В группе уже открывается или собирается рейд.")
+            await message.answer("В группе уже открывается или собирается рейд.")
             return
         owner = player(message.from_user)
         lobby = Lobby(owner)
@@ -109,7 +109,7 @@ class RaidLobbies:
                 for key, location in RAID_LOCATIONS.items()
             ]
             rows.append([button("Отмена", "rg:cancel")])
-            lobby.message = await message.reply(
+            lobby.message = await message.answer(
                 f"🗺 {escape(owner.display_name)}, выбери локацию. Рейдов сегодня: {remaining}/{RAID_DAILY_LIMIT}.\n"
                 "Число у локации — цена в попытках кражи с каждого игрока.",
                 reply_markup=keyboard(rows),
