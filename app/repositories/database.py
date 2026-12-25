@@ -83,6 +83,25 @@ class Database:
                 (season.chat_id, season.ends_at),
             )
 
+    async def record_bot_message(self, chat_id: int, message_id: int, sent_at: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["record_bot_message"], (chat_id, message_id, sent_at))
+            await db.commit()
+
+    async def bot_messages_before(self, cutoff: int) -> list[tuple[int, int]]:
+        async with aiosqlite.connect(self.path) as db:
+            return await db.execute_fetchall(QUERIES["bot_messages_before"], (cutoff,))
+
+    async def forget_bot_message(self, chat_id: int, message_id: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["forget_bot_message"], (chat_id, message_id))
+            await db.commit()
+
+    async def forget_expired_bot_messages(self, cutoff: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["forget_expired_bot_messages"], (cutoff,))
+            await db.commit()
+
 
 class ChatInventory:
     def __init__(self, db: aiosqlite.Connection, chat_id: int) -> None:

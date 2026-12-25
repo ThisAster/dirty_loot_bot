@@ -85,3 +85,15 @@ INSERT INTO game_seasons(chat_id, ends_at, ranks) VALUES (?, ?, ?);
 
 -- name: schedule_next_season
 UPDATE game_chats SET next_season_at = ? WHERE chat_id = ?;
+
+-- name: record_bot_message
+INSERT OR IGNORE INTO bot_messages(chat_id, message_id, sent_at) VALUES (?, ?, ?);
+
+-- name: bot_messages_before
+SELECT chat_id, message_id FROM bot_messages WHERE sent_at < ? ORDER BY sent_at;
+
+-- name: forget_bot_message
+DELETE FROM bot_messages WHERE chat_id = ? AND message_id = ?;
+
+-- name: forget_expired_bot_messages
+DELETE FROM bot_messages WHERE sent_at <= ?;

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -8,6 +9,7 @@ from time import monotonic
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
@@ -26,6 +28,45 @@ from app.texts.game import item, items, ranking, wait_time
 
 PAGE_SIZE = 8
 DRAFT_SECONDS = 10 * 60
+STATS_SECONDS = 60
+
+logger = logging.getLogger(__name__)
+
+
+class StatsCleanup:
+    def __init__(self) -> None:
+        self.tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
+
+    def track(self, message: Message) -> None:
+        key = (message.chat.id, message.message_id)
+        self.tasks[key] = asyncio.create_task(self._expire(message, key))
+
+    async def _expire(self, message: Message, key: tuple[int, int]) -> None:
+        try:
+            await asyncio.sleep(STATS_SECONDS)
+            await self._delete(message)
+        finally:
+            if self.tasks.get(key) is asyncio.current_task():
+                self.tasks.pop(key, None)
+
+    async def close(self, message: Message) -> None:
+        task = self.tasks.pop((message.chat.id, message.message_id), None)
+        if task:
+            task.cancel()
+        await self._delete(message)
+
+    async def _delete(self, message: Message) -> None:
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            logger.debug("Could not delete stats message %s in chat %s", message.message_id, message.chat.id)
+
+    async def shutdown(self) -> None:
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
 
 
 def player(user: User) -> Player:
@@ -136,7 +177,7 @@ class GameRouter:
         self.game = game
         self.drafts: dict[str, Draft] = {}
 
-    async def open(self, message: Message, draft: Draft, *, reply_to_source: bool = False) -> None:
+    async def open(self, message: Message, draft: Draft) -> None:
         now = monotonic()
         expired_keys = [key for key, active in self.drafts.items() if active.expires_at <= now]
         for key in expired_keys:
@@ -145,8 +186,7 @@ class GameRouter:
         draft.remember_buttons(markup)
         self.drafts[draft.key] = draft
         try:
-            send = message.reply if reply_to_source else message.answer
-            sent = await send(text, reply_markup=markup)
+            sent = await message.answer(text, reply_markup=markup)
             draft.message_id = sent.message_id
         except Exception:
             self.drafts.pop(draft.key, None)
@@ -448,6 +488,7 @@ def build_game_router(game: Game) -> Router:
     router = Router(name="game")
     router.message.filter(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.from_user, ~F.from_user.is_bot)
     workflow = GameRouter(game)
+    stats_cleanup = StatsCleanup()
 
     @router.message(Command("loot"))
     async def loot(message: Message) -> None:
@@ -463,7 +504,8 @@ def build_game_router(game: Game) -> Router:
         stock = await game.database.inventory(message.chat.id, owner.user_id)
         attempts, modifiers = await game.player_status(message.chat.id, owner.user_id)
         text, markup = profile(owner, stock, 0, attempts, modifiers)
-        await message.answer(text, reply_markup=markup)
+        sent = await message.answer(text, reply_markup=markup)
+        stats_cleanup.track(sent)
 
     @router.callback_query(F.data.regexp(r"^stats:\d+:\d+$"))
     async def stats_page(query: CallbackQuery) -> None:
@@ -480,7 +522,10 @@ def build_game_router(game: Game) -> Router:
         text, markup = profile(owner, stock, int(page), attempts, modifiers)
         await query.answer()
         if text != query.message.html_text or markup != query.message.reply_markup:
-            await query.message.edit_text(text, reply_markup=markup)
+            try:
+                await query.message.edit_text(text, reply_markup=markup)
+            except TelegramAPIError:
+                logger.debug("Could not update stats message %s in chat %s", query.message.message_id, query.message.chat.id)
 
     @router.callback_query(F.data.regexp(r"^raid:\d+$"))
     async def theft(query: CallbackQuery) -> None:
@@ -505,7 +550,8 @@ def build_game_router(game: Game) -> Router:
             await query.answer(f"Попыток кражи нет. +1 через {wait_time(attempts.wait)}.", show_alert=True)
             return
         await query.answer()
-        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target), reply_to_source=True)
+        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target))
+        await stats_cleanup.close(query.message)
 
     @router.message(Command("give"))
     async def give(message: Message) -> None:
@@ -570,4 +616,5 @@ def build_game_router(game: Game) -> Router:
         await message.answer(ranking(await game.database.top(message.chat.id)))
 
     router.callback_query(F.data.regexp(r"^play:[\w-]+:\d+:[\w-]+$"))(workflow.handle)
+    router.shutdown.register(stats_cleanup.shutdown)
     return router

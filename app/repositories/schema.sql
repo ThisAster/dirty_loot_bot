@@ -50,3 +50,12 @@ CREATE TABLE IF NOT EXISTS game_daily (
     raids INTEGER NOT NULL,
     bank TEXT
 );
+
+CREATE TABLE IF NOT EXISTS bot_messages (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS bot_messages_sent_at ON bot_messages(sent_at);
