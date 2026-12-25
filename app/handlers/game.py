@@ -39,6 +39,9 @@ class StatsCleanup:
 
     def track(self, message: Message) -> None:
         key = (message.chat.id, message.message_id)
+        previous = self.tasks.get(key)
+        if previous:
+            previous.cancel()
         self.tasks[key] = asyncio.create_task(self._expire(message, key))
 
     async def _expire(self, message: Message, key: tuple[int, int]) -> None:
@@ -512,6 +515,7 @@ def build_game_router(game: Game) -> Router:
         if not isinstance(query.message, Message):
             await query.answer()
             return
+        stats_cleanup.track(query.message)
         _, user, page = query.data.split(":")
         owner = await game.database.player(query.message.chat.id, int(user))
         if owner is None:
@@ -532,6 +536,7 @@ def build_game_router(game: Game) -> Router:
         if not isinstance(query.message, Message):
             await query.answer()
             return
+        stats_cleanup.track(query.message)
         user_id = int(query.data.split(":")[1])
         actor = player(query.from_user)
         if actor.user_id == user_id:
