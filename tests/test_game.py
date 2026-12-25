@@ -2,6 +2,7 @@ import asyncio
 import random
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import create_autospec
 
 import pytest
@@ -16,6 +17,8 @@ CHAT = -100123
 FIRST = Player(1, "Лега")
 SECOND = Player(2, "Лутер")
 THIRD = Player(3, "Друг")
+TEST_DB_NAME = "bot.db"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 async def seed(database: Database, player: Player, stock: dict[str, int]) -> None:
@@ -26,16 +29,9 @@ async def seed(database: Database, player: Player, stock: dict[str, int]) -> Non
 
 
 def test_new_catalog_and_legacy_results_reset(tmp_path, monkeypatch) -> None:
-    path = tmp_path / "bot.db"
+    path = tmp_path / TEST_DB_NAME
     legacy = sqlite3.connect(path)
-    legacy.executescript(
-        """
-        CREATE TABLE players (chat_id INTEGER, user_id INTEGER, loot INTEGER);
-        INSERT INTO players VALUES (-100123, 1, 200);
-        CREATE TABLE loot_events (chat_id INTEGER, user_id INTEGER, amount INTEGER);
-        INSERT INTO loot_events VALUES (-100123, 1, 200);
-        """
-    )
+    legacy.executescript((FIXTURES / "legacy.sql").read_text(encoding="utf-8"))
     legacy.close()
     assert len(COUNTRIES) == 206
     assert COUNTRIES["RUS"].name == "Российская грязнулька"
@@ -63,7 +59,7 @@ def test_new_catalog_and_legacy_results_reset(tmp_path, monkeypatch) -> None:
 
     asyncio.run(scenario())
     legacy = sqlite3.connect(path)
-    assert legacy.execute("SELECT loot FROM players").fetchone() == (200,)
+    assert legacy.execute((FIXTURES / "legacy_loot.sql").read_text(encoding="utf-8")).fetchone() == (200,)
     legacy.close()
 
 
@@ -78,7 +74,7 @@ def test_new_catalog_and_legacy_results_reset(tmp_path, monkeypatch) -> None:
 )
 def test_theft_outcomes_and_certain_gold_loss(tmp_path, rolls, stolen, losses, captured) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {GOLD: 1, "RUS": 1})
         await seed(database, SECOND, {"GRL": 1})
@@ -132,7 +128,7 @@ def test_failed_theft_returns_more_often_than_it_captures(aggressor, deaths, ret
 
 def test_exchange_only_grants_missing_countries(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"NER": 2, "CHE": 1})
         rng = create_autospec(random.Random, instance=True)
@@ -152,7 +148,7 @@ def test_exchange_only_grants_missing_countries(tmp_path) -> None:
 
 def test_exchange_requires_at_least_one_copy(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         rng = create_autospec(random.Random, instance=True)
         game = Game(database, rng)
@@ -167,7 +163,7 @@ def test_exchange_requires_at_least_one_copy(tmp_path) -> None:
 
 def test_exchange_grants_last_missing_country_regardless_of_points(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         ordered = sorted(COUNTRIES.values(), key=lambda country: country.points)
         before = dict.fromkeys((country.code for country in ordered[1:]), 1)
@@ -187,7 +183,7 @@ def test_exchange_grants_last_missing_country_regardless_of_points(tmp_path) -> 
 
 def test_duel_random_fighters_exclude_stakes(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"RUS": 1, "GRL": 1})
         await seed(database, SECOND, {"NER": 2})
@@ -208,7 +204,7 @@ def test_duel_random_fighters_exclude_stakes(tmp_path) -> None:
 
 def test_season_ranks_live_countries_and_awards_gold_once(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         start = 100
         await database.set_active(CHAT, True, start)
@@ -235,7 +231,7 @@ def test_season_ranks_live_countries_and_awards_gold_once(tmp_path) -> None:
 
 def test_theft_refills_one_at_a_time_and_cannot_overspend(tmp_path, monkeypatch) -> None:
     async def scenario() -> None:
-        path = str(tmp_path / "bot.db")
+        path = str(tmp_path / TEST_DB_NAME)
         database = Database(path)
         await database.initialize()
         await seed(database, FIRST, {"RUS": 1})
@@ -271,7 +267,7 @@ def test_theft_refills_one_at_a_time_and_cannot_overspend(tmp_path, monkeypatch)
 
 def test_aggressor_can_capture_on_success_and_be_removed(tmp_path, monkeypatch) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"RUS": 2, "CHE": 3})
         await seed(database, SECOND, {"GRL": 2})
@@ -306,7 +302,7 @@ def test_aggressor_lowers_qualification_after_inactivity(tmp_path) -> None:
 
     rng = create_autospec(random.Random, instance=True)
     rng.random.return_value = 0
-    game = Game(Database(str(tmp_path / "bot.db")), rng)
+    game = Game(Database(str(tmp_path / TEST_DB_NAME)), rng)
     progress = Progress(theft_streak=3, last_theft=100)
     assert not game.update_aggressor(progress, 100 + AGGRESSOR_DECAY, accepted=True)
     rng.random.assert_not_called()
@@ -315,7 +311,7 @@ def test_aggressor_lowers_qualification_after_inactivity(tmp_path) -> None:
 
 def test_group_raid_is_atomic_and_uses_shared_daily_limit(tmp_path, monkeypatch) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         now = int(datetime(2026, 12, 7, 12, tzinfo=MOSCOW).timestamp())
         monkeypatch.setattr("app.services.game.time", lambda: now)
@@ -355,7 +351,7 @@ def test_group_raid_is_atomic_and_uses_shared_daily_limit(tmp_path, monkeypatch)
 
 def test_gift_moves_multiple_types_without_a_limit(tmp_path) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"RUS": 30, GOLD: 1})
         await seed(database, SECOND, {"RUS": 2})
@@ -372,7 +368,7 @@ def test_gift_moves_multiple_types_without_a_limit(tmp_path) -> None:
 
 def test_casino_pays_remaining_bank_and_resets_at_moscow_midnight(tmp_path, monkeypatch) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"RUS": 4})
         await seed(database, SECOND, {"GRL": 4})
@@ -403,7 +399,7 @@ def test_casino_pays_remaining_bank_and_resets_at_moscow_midnight(tmp_path, monk
 
 def test_casino_streak_ludik_effects_and_expiry(tmp_path, monkeypatch) -> None:
     async def scenario() -> None:
-        database = Database(str(tmp_path / "bot.db"))
+        database = Database(str(tmp_path / TEST_DB_NAME))
         await database.initialize()
         await seed(database, FIRST, {"RUS": 20})
         now = int(datetime(2026, 12, 7, 9, tzinfo=MOSCOW).timestamp())

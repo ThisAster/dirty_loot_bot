@@ -1,0 +1,1 @@
+SELECT loot FROM players;
