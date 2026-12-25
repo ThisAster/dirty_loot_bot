@@ -51,7 +51,18 @@ class Database:
             rows = await db.execute_fetchall(
                 QUERIES["player"], (chat_id, user_id)
             )
-        return Player(user_id, rows[0][0]) if rows else None
+        return Player(user_id, *rows[0]) if rows else None
+
+    async def username_candidates(self, chat_id: int, username: str) -> list[Player]:
+        async with aiosqlite.connect(self.path) as db:
+            rows = await db.execute_fetchall(
+                QUERIES["username_candidates"], (chat_id, username.casefold())
+            )
+        return [Player(*row) for row in rows]
+
+    async def register_player(self, chat_id: int, player: Player) -> None:
+        async with self.write(chat_id) as chat:
+            await chat.register(player)
 
     async def top(self, chat_id: int) -> tuple[Rank, ...]:
         async with aiosqlite.connect(self.path) as db:
@@ -113,6 +124,13 @@ class ChatInventory:
             QUERIES["register"],
             (self.chat_id, player.user_id, player.display_name),
         )
+        if player.username is None:
+            await self.db.execute(QUERIES["delete_username"], (self.chat_id, player.user_id))
+        else:
+            await self.db.execute(
+                QUERIES["save_username"],
+                (self.chat_id, player.user_id, player.username.casefold()),
+            )
 
     async def inventory(self, user_id: int) -> dict[str, int]:
         return dict(await self.db.execute_fetchall(

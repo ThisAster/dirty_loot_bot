@@ -4,13 +4,14 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html import escape
+from re import fullmatch
 from secrets import token_urlsafe
 from time import monotonic
 
-from aiogram import F, Router
-from aiogram.enums import ChatType
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from app.catalog import COUNTRIES, GOLD, TRINKETS
@@ -52,12 +53,6 @@ class StatsCleanup:
             if self.tasks.get(key) is asyncio.current_task():
                 self.tasks.pop(key, None)
 
-    async def close(self, message: Message) -> None:
-        task = self.tasks.pop((message.chat.id, message.message_id), None)
-        if task:
-            task.cancel()
-        await self._delete(message)
-
     async def _delete(self, message: Message) -> None:
         try:
             await message.delete()
@@ -73,7 +68,7 @@ class StatsCleanup:
 
 
 def player(user: User) -> Player:
-    return Player(user.id, user.full_name)
+    return Player(user.id, user.full_name, user.username)
 
 
 def reply_target(message: Message) -> Player | None:
@@ -81,6 +76,34 @@ def reply_target(message: Message) -> Player | None:
         user = message.reply_to_message.from_user
         if not user.is_bot:
             return player(user)
+    return None
+
+
+def username_argument(command: CommandObject) -> str | None:
+    if not command.args:
+        return None
+    argument = command.args.strip()
+    if not fullmatch(r"@[A-Za-z0-9_]{1,32}", argument):
+        raise ValueError("Укажи одного игрока в формате @username.")
+    return argument[1:].casefold()
+
+
+async def player_by_username(bot: Bot, game: Game, chat_id: int, username: str) -> Player | None:
+    for candidate in await game.database.username_candidates(chat_id, username):
+        try:
+            member = await bot.get_chat_member(chat_id, candidate.user_id)
+        except TelegramAPIError:
+            continue
+        current = player(member.user)
+        if (current.username or "").casefold() != candidate.username:
+            await game.database.register_player(chat_id, current)
+        active = member.status in {
+            ChatMemberStatus.CREATOR,
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.MEMBER,
+        } or (member.status == ChatMemberStatus.RESTRICTED and member.is_member)
+        if active and current.username and current.username.casefold() == username:
+            return current
     return None
 
 
@@ -131,9 +154,7 @@ def profile(
     if last_page:
         lines.append(f"Страница {page + 1}/{last_page + 1}")
     nav = pagination(page, last_page, lambda number: f"stats:{owner.user_id}:{number}")
-    rows = [nav] if nav else []
-    rows.append([button("Выбрать цель кражи", f"raid:{owner.user_id}")])
-    return "\n".join(lines), keyboard(rows)
+    return "\n".join(lines), keyboard([nav] if nav else [])
 
 
 @dataclass
@@ -502,8 +523,23 @@ def build_game_router(game: Game) -> Router:
             await message.answer(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
 
     @router.message(Command("stats"))
-    async def stats(message: Message) -> None:
-        owner = reply_target(message) or player(message.from_user)
+    async def stats(message: Message, command: CommandObject, bot: Bot) -> None:
+        actor = player(message.from_user)
+        await game.database.register_player(message.chat.id, actor)
+        try:
+            username = username_argument(command)
+        except ValueError as error:
+            await message.answer(str(error))
+            return
+        if username:
+            owner = await player_by_username(bot, game, message.chat.id, username)
+            if owner is None:
+                await message.answer("Игрок с таким @username не найден или ник не удалось проверить. Ответь /stats на его сообщение.")
+                return
+        else:
+            owner = reply_target(message) or actor
+            if owner.user_id != actor.user_id:
+                await game.database.register_player(message.chat.id, owner)
         stock = await game.database.inventory(message.chat.id, owner.user_id)
         attempts, modifiers = await game.player_status(message.chat.id, owner.user_id)
         text, markup = profile(owner, stock, 0, attempts, modifiers)
@@ -531,32 +567,44 @@ def build_game_router(game: Game) -> Router:
             except TelegramAPIError:
                 logger.debug("Could not update stats message %s in chat %s", query.message.message_id, query.message.chat.id)
 
-    @router.callback_query(F.data.regexp(r"^raid:\d+$"))
-    async def theft(query: CallbackQuery) -> None:
-        if not isinstance(query.message, Message):
-            await query.answer()
+    @router.message(Command("attack"))
+    async def attack(message: Message, command: CommandObject, bot: Bot) -> None:
+        actor = player(message.from_user)
+        await game.database.register_player(message.chat.id, actor)
+        try:
+            username = username_argument(command)
+        except ValueError as error:
+            await message.answer(str(error))
             return
-        stats_cleanup.track(query.message)
-        user_id = int(query.data.split(":")[1])
-        actor = player(query.from_user)
-        if actor.user_id == user_id:
-            await query.answer("Выбери коллекцию другого игрока.", show_alert=True)
+        if username:
+            target = await player_by_username(bot, game, message.chat.id, username)
+            if target is None:
+                await message.answer("Игрок с таким @username не найден или ник не удалось проверить. Ответь /attack на его сообщение.")
+                return
+        else:
+            target = reply_target(message)
+            if target is None:
+                await message.answer(
+                    "Выбери игрока, которого хочешь атаковать: напиши /attack @username "
+                    "или ответь командой /attack на его сообщение."
+                )
+                return
+            await game.database.register_player(message.chat.id, target)
+        if actor.user_id == target.user_id:
+            await message.answer("Нельзя атаковать себя.")
             return
-        chat_id = query.message.chat.id
-        target = await game.database.player(chat_id, user_id)
-        if target is None or not await game.database.inventory(chat_id, user_id):
-            await query.answer("У игрока пока нет грязнулек.", show_alert=True)
+        chat_id = message.chat.id
+        if not await game.database.inventory(chat_id, target.user_id):
+            await message.answer("У игрока пока нет грязнулек.")
             return
         if not await game.database.inventory(chat_id, actor.user_id):
-            await query.answer("Сначала выбей свою грязнульку через /loot.", show_alert=True)
+            await message.answer("Сначала выбей свою грязнульку через /loot.")
             return
         attempts, _ = await game.player_status(chat_id, actor.user_id)
         if not attempts.remaining:
-            await query.answer(f"Попыток кражи нет. +1 через {wait_time(attempts.wait)}.", show_alert=True)
+            await message.answer(f"Попыток кражи нет. +1 через {wait_time(attempts.wait)}.")
             return
-        await query.answer()
-        await workflow.open(query.message, Draft(chat_id, actor, "theft_target", target))
-        await stats_cleanup.close(query.message)
+        await workflow.open(message, Draft(chat_id, actor, "theft_target", target))
 
     @router.message(Command("give"))
     async def give(message: Message) -> None:

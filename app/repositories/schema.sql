@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS game_players (
     PRIMARY KEY (chat_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS game_player_usernames (
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS game_player_usernames_lookup
+ON game_player_usernames(chat_id, username);
+
 CREATE TABLE IF NOT EXISTS game_inventory (
     chat_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,

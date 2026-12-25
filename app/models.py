@@ -6,6 +6,7 @@ from enum import StrEnum
 class Player:
     user_id: int
     display_name: str
+    username: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

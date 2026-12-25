@@ -6,7 +6,14 @@ INSERT INTO game_chats(chat_id, next_season_at, active) VALUES (?, ?, ?)
 ON CONFLICT(chat_id) DO UPDATE SET active = excluded.active;
 
 -- name: player
-SELECT display_name FROM game_players WHERE chat_id = ? AND user_id = ?;
+SELECT p.display_name, u.username
+FROM game_players p LEFT JOIN game_player_usernames u USING (chat_id, user_id)
+WHERE p.chat_id = ? AND p.user_id = ?;
+
+-- name: username_candidates
+SELECT p.user_id, p.display_name, u.username
+FROM game_player_usernames u JOIN game_players p USING (chat_id, user_id)
+WHERE u.chat_id = ? AND u.username = ?;
 
 -- name: due_seasons
 SELECT chat_id FROM game_chats WHERE active = 1 AND next_season_at <= ?;
@@ -23,6 +30,13 @@ UPDATE game_seasons SET delivered = 1 WHERE chat_id = ? AND ends_at = ?;
 -- name: register
 INSERT INTO game_players(chat_id, user_id, display_name) VALUES (?, ?, ?)
 ON CONFLICT(chat_id, user_id) DO UPDATE SET display_name = excluded.display_name;
+
+-- name: save_username
+INSERT INTO game_player_usernames(chat_id, user_id, username) VALUES (?, ?, ?)
+ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username;
+
+-- name: delete_username
+DELETE FROM game_player_usernames WHERE chat_id = ? AND user_id = ?;
 
 -- name: inventory
 SELECT code, quantity FROM game_inventory WHERE chat_id = ? AND user_id = ?;
