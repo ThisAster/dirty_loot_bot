@@ -8,7 +8,16 @@ from app.catalog import COUNTRIES
 def build_common_router() -> Router:
     router = Router(name="common")
 
-    @router.message(Command("start", "help"))
+    @router.message(Command("start"))
+    async def start_command(message: Message) -> None:
+        await message.answer(
+            "🌍 <b>Грязнульки</b>\n\n"
+            "Добавь меня в беседу с друзьями, чтобы начать играть!\n\n"
+            "Чтобы я мог очищать чат после команд, назначь меня администратором "
+            "и включи право «Удалять сообщения»."
+        )
+
+    @router.message(Command("help"))
     async def help_command(message: Message) -> None:
         await message.answer(
             f"🌍 <b>Грязнульки</b>\n\n"
