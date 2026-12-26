@@ -30,6 +30,7 @@ from app.texts.game import item, items, ranking, wait_time
 PAGE_SIZE = 8
 DRAFT_SECONDS = 10 * 60
 STATS_SECONDS = 60
+ATTACK_SECONDS = 60
 
 logger = logging.getLogger(__name__)
 
@@ -200,10 +201,43 @@ class GameRouter:
     def __init__(self, game: Game) -> None:
         self.game = game
         self.drafts: dict[str, Draft] = {}
+        self.attack_tasks: dict[str, asyncio.Task[None]] = {}
+
+    def track_attack(self, draft: Draft, message: Message) -> None:
+        previous = self.attack_tasks.get(draft.key)
+        if previous:
+            previous.cancel()
+        draft.expires_at = monotonic() + ATTACK_SECONDS
+        self.attack_tasks[draft.key] = asyncio.create_task(self._expire_attack(draft, message))
+
+    async def _expire_attack(self, draft: Draft, message: Message) -> None:
+        try:
+            await asyncio.sleep(ATTACK_SECONDS)
+            async with draft.lock:
+                if self.drafts.get(draft.key) is not draft:
+                    return
+                self.drafts.pop(draft.key)
+            try:
+                await message.delete()
+            except TelegramAPIError:
+                logger.debug("Could not delete attack message %s in chat %s", message.message_id, message.chat.id)
+        finally:
+            if self.attack_tasks.get(draft.key) is asyncio.current_task():
+                self.attack_tasks.pop(draft.key, None)
+
+    async def shutdown(self) -> None:
+        tasks = list(self.attack_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.attack_tasks.clear()
 
     async def open(self, message: Message, draft: Draft) -> None:
         now = monotonic()
-        expired_keys = [key for key, active in self.drafts.items() if active.expires_at <= now]
+        expired_keys = [
+            key for key, active in self.drafts.items()
+            if active.expires_at <= now and not active.phase.startswith("theft_")
+        ]
         for key in expired_keys:
             self.drafts.pop(key, None)
         text, markup = await self.render(draft)
@@ -212,6 +246,8 @@ class GameRouter:
         try:
             sent = await message.answer(text, reply_markup=markup)
             draft.message_id = sent.message_id
+            if draft.phase.startswith("theft_"):
+                self.track_attack(draft, sent)
         except Exception:
             self.drafts.pop(draft.key, None)
             raise
@@ -465,6 +501,8 @@ class GameRouter:
             completed = action in {"cancel", "finish"} or action.startswith("color-")
             try:
                 self.authorize(draft, actor, action)
+                if draft.phase.startswith("theft_"):
+                    self.track_attack(draft, query.message)
                 if action == "cancel":
                     text = "Действие отменено."
                 elif action == "finish":
@@ -499,6 +537,9 @@ class GameRouter:
                 return
             if completed:
                 self.drafts.pop(key)
+                task = self.attack_tasks.pop(key, None)
+                if task:
+                    task.cancel()
                 markup = None
             else:
                 draft.revision += 1
@@ -670,4 +711,5 @@ def build_game_router(game: Game) -> Router:
 
     router.callback_query(F.data.regexp(r"^play:[\w-]+:\d+:[\w-]+$"))(workflow.handle)
     router.shutdown.register(stats_cleanup.shutdown)
+    router.shutdown.register(workflow.shutdown)
     return router
