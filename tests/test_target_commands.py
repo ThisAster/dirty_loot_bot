@@ -31,6 +31,23 @@ def handler(router, name: str):
     return next(item.callback for item in router.message.handlers if item.callback.__name__ == name)
 
 
+def test_loot_replies_to_command_for_drop_and_cooldown() -> None:
+    async def scenario() -> None:
+        game = SimpleNamespace(draw=AsyncMock(side_effect=[("RUS", 1), (None, 600)]))
+        loot = handler(build_game_router(game), "loot")
+        command = message(ACTOR)
+        command.reply = AsyncMock()
+
+        await loot(command)
+        assert "Выпала" in command.reply.await_args.args[0]
+        await loot(command)
+        assert "Следующая попытка" in command.reply.await_args.args[0]
+        assert command.reply.await_count == 2
+        command.answer.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_stats_buttons_only_change_pages() -> None:
     stock = {code: 1 for code in list(COUNTRIES)[:9]}
     _, markup = profile(Player(ACTOR.id, ACTOR.full_name), stock, 0, Attempts(5, 0), ())

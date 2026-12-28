@@ -48,23 +48,29 @@ class BotMessageTracker:
         return result
 
 
-async def cleanup_bot_messages(bot: Bot, database: Database, now: datetime | None = None) -> None:
+async def cleanup_daily_messages(bot: Bot, database: Database, now: datetime | None = None) -> None:
     now = now or datetime.now(MOSCOW)
     midnight = now.astimezone(MOSCOW).replace(hour=0, minute=0, second=0, microsecond=0)
     cutoff = int(midnight.timestamp())
-    await database.forget_expired_bot_messages(int(now.timestamp()) - MAX_DELETE_AGE)
-    for chat_id, message_id in await database.bot_messages_before(cutoff):
-        for attempt in range(3):
-            try:
-                await bot.delete_message(chat_id, message_id)
-            except TelegramRetryAfter as error:
-                if attempt == 2:
-                    logger.warning("Could not delete message %s in chat %s after retries", message_id, chat_id)
+    expired_cutoff = int(now.timestamp()) - MAX_DELETE_AGE
+    await database.forget_expired_bot_messages(expired_cutoff)
+    await database.forget_expired_loot_commands(expired_cutoff)
+    for messages, forget in (
+        (await database.bot_messages_before(cutoff), database.forget_bot_message),
+        (await database.loot_commands_before(cutoff), database.forget_loot_command),
+    ):
+        for chat_id, message_id in messages:
+            for attempt in range(3):
+                try:
+                    await bot.delete_message(chat_id, message_id)
+                except TelegramRetryAfter as error:
+                    if attempt == 2:
+                        logger.warning("Could not delete message %s in chat %s after retries", message_id, chat_id)
+                    else:
+                        await asyncio.sleep(error.retry_after)
+                except TelegramAPIError:
+                    logger.warning("Could not delete message %s in chat %s", message_id, chat_id)
+                    break
                 else:
-                    await asyncio.sleep(error.retry_after)
-            except TelegramAPIError:
-                logger.warning("Could not delete message %s in chat %s", message_id, chat_id)
-                break
-            else:
-                await database.forget_bot_message(chat_id, message_id)
-                break
+                    await forget(chat_id, message_id)
+                    break

@@ -113,6 +113,25 @@ class Database:
             await db.execute(QUERIES["forget_expired_bot_messages"], (cutoff,))
             await db.commit()
 
+    async def record_loot_command(self, chat_id: int, message_id: int, sent_at: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["record_loot_command"], (chat_id, message_id, sent_at))
+            await db.commit()
+
+    async def loot_commands_before(self, cutoff: int) -> list[tuple[int, int]]:
+        async with aiosqlite.connect(self.path) as db:
+            return await db.execute_fetchall(QUERIES["loot_commands_before"], (cutoff,))
+
+    async def forget_loot_command(self, chat_id: int, message_id: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["forget_loot_command"], (chat_id, message_id))
+            await db.commit()
+
+    async def forget_expired_loot_commands(self, cutoff: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["forget_expired_loot_commands"], (cutoff,))
+            await db.commit()
+
 
 class ChatInventory:
     def __init__(self, db: aiosqlite.Connection, chat_id: int) -> None:

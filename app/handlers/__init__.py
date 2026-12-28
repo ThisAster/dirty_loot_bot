@@ -11,7 +11,7 @@ from app.services.game import Game
 
 def setup_routers(dispatcher: Dispatcher, database: Database) -> None:
     game = Game(database)
-    dispatcher.message.middleware(CommandCleanupMiddleware())
+    dispatcher.message.middleware(CommandCleanupMiddleware(database))
     dispatcher.include_router(build_lifecycle_router(database))
     dispatcher.include_router(build_common_router())
     dispatcher.include_router(build_game_router(game))

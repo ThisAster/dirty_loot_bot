@@ -559,9 +559,9 @@ def build_game_router(game: Game) -> Router:
     async def loot(message: Message) -> None:
         code, result = await game.draw(message.chat.id, player(message.from_user))
         if code is None:
-            await message.answer(f"Следующая попытка через {wait_time(result)}.")
+            await message.reply(f"Следующая попытка через {wait_time(result)}.")
         else:
-            await message.answer(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
+            await message.reply(f"🎲 Выпала {item(code)}. Копий в коллекции: {result}.")
 
     @router.message(Command("stats"))
     async def stats(message: Message, command: CommandObject, bot: Bot) -> None:

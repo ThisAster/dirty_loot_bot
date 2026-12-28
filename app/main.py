@@ -11,7 +11,7 @@ from app.config import Settings
 from app.handlers import setup_routers
 from app.mechanics import MOSCOW
 from app.repositories.database import Database
-from app.services.message_cleanup import BotMessageTracker, cleanup_bot_messages
+from app.services.message_cleanup import BotMessageTracker, cleanup_daily_messages
 from app.services.seasons import send_season_results
 
 
@@ -23,20 +23,20 @@ async def run() -> None:
 
     async with Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML)) as bot:
         bot.session.middleware(BotMessageTracker(database))
-        await cleanup_bot_messages(bot, database)
+        await cleanup_daily_messages(bot, database)
         dispatcher = Dispatcher()
         setup_routers(dispatcher, database)
         scheduler = AsyncIOScheduler()
         scheduler.add_job(send_season_results, "cron", second=0, args=(bot, database), id="game_seasons")
         scheduler.add_job(
-            cleanup_bot_messages,
+            cleanup_daily_messages,
             "cron",
             hour=0,
             minute=0,
             second=0,
             timezone=MOSCOW,
             args=(bot, database),
-            id="bot_messages_cleanup",
+            id="daily_messages_cleanup",
         )
         scheduler.start()
         try:

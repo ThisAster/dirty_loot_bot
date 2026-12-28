@@ -111,3 +111,15 @@ DELETE FROM bot_messages WHERE chat_id = ? AND message_id = ?;
 
 -- name: forget_expired_bot_messages
 DELETE FROM bot_messages WHERE sent_at <= ?;
+
+-- name: record_loot_command
+INSERT OR IGNORE INTO loot_commands(chat_id, message_id, sent_at) VALUES (?, ?, ?);
+
+-- name: loot_commands_before
+SELECT chat_id, message_id FROM loot_commands WHERE sent_at < ? ORDER BY sent_at;
+
+-- name: forget_loot_command
+DELETE FROM loot_commands WHERE chat_id = ? AND message_id = ?;
+
+-- name: forget_expired_loot_commands
+DELETE FROM loot_commands WHERE sent_at <= ?;

@@ -69,3 +69,12 @@ CREATE TABLE IF NOT EXISTS bot_messages (
 );
 
 CREATE INDEX IF NOT EXISTS bot_messages_sent_at ON bot_messages(sent_at);
+
+CREATE TABLE IF NOT EXISTS loot_commands (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS loot_commands_sent_at ON loot_commands(sent_at);
