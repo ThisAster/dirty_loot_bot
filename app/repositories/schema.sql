@@ -78,3 +78,16 @@ CREATE TABLE IF NOT EXISTS loot_commands (
 );
 
 CREATE INDEX IF NOT EXISTS loot_commands_sent_at ON loot_commands(sent_at);
+
+CREATE TABLE IF NOT EXISTS game_events (
+    event_id TEXT PRIMARY KEY,
+    started_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS game_event_chats (
+    event_id TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    recipients INTEGER NOT NULL,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (event_id, chat_id)
+);

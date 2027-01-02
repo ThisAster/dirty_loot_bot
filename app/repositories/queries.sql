@@ -123,3 +123,23 @@ DELETE FROM loot_commands WHERE chat_id = ? AND message_id = ?;
 
 -- name: forget_expired_loot_commands
 DELETE FROM loot_commands WHERE sent_at <= ?;
+
+-- name: start_event
+INSERT OR IGNORE INTO game_events(event_id, started_at) VALUES (?, ?);
+
+-- name: active_event_players
+SELECT p.chat_id, p.user_id FROM game_players p
+JOIN game_chats c USING (chat_id)
+WHERE c.active = 1 ORDER BY p.chat_id, p.user_id;
+
+-- name: record_event_chat
+INSERT INTO game_event_chats(event_id, chat_id, recipients) VALUES (?, ?, ?);
+
+-- name: pending_event_chats
+SELECT e.chat_id, e.recipients FROM game_event_chats e
+JOIN game_chats c USING (chat_id)
+WHERE e.event_id = ? AND e.delivered = 0 AND c.active = 1
+ORDER BY e.chat_id;
+
+-- name: mark_event_delivered
+UPDATE game_event_chats SET delivered = 1 WHERE event_id = ? AND chat_id = ?;

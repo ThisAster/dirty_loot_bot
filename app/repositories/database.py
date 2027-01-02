@@ -1,7 +1,9 @@
 import json
-from collections.abc import AsyncIterator
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, astuple
+from itertools import groupby
 
 import aiosqlite
 
@@ -93,6 +95,35 @@ class Database:
                 QUERIES["mark_delivered"],
                 (season.chat_id, season.ends_at),
             )
+
+    async def grant_event_gifts(
+        self, event_id: str, now: int, choose_gifts: Callable[[], tuple[str, ...]]
+    ) -> None:
+        async with aiosqlite.connect(self.path, timeout=10) as db:
+            await db.execute(QUERIES["begin_immediate"])
+            cursor = await db.execute(QUERIES["start_event"], (event_id, now))
+            if cursor.rowcount == 0:
+                return
+            players = await db.execute_fetchall(QUERIES["active_event_players"])
+            for chat_id, group in groupby(players, key=lambda row: row[0]):
+                chat = ChatInventory(db, chat_id)
+                await chat.close_season_if_due(now)
+                recipients = 0
+                for _, user_id in group:
+                    for code, count in Counter(choose_gifts()).items():
+                        await chat.change(user_id, code, count)
+                    recipients += 1
+                await db.execute(QUERIES["record_event_chat"], (event_id, chat_id, recipients))
+            await db.commit()
+
+    async def pending_event_chats(self, event_id: str) -> list[tuple[int, int]]:
+        async with aiosqlite.connect(self.path) as db:
+            return await db.execute_fetchall(QUERIES["pending_event_chats"], (event_id,))
+
+    async def mark_event_delivered(self, event_id: str, chat_id: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(QUERIES["mark_event_delivered"], (event_id, chat_id))
+            await db.commit()
 
     async def record_bot_message(self, chat_id: int, message_id: int, sent_at: int) -> None:
         async with aiosqlite.connect(self.path) as db:
